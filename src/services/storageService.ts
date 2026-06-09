@@ -4,13 +4,48 @@ import type { EvidenceMoment } from '../types/EvidenceMoment';
 import type { Experiment } from '../types/Experiment';
 import type { MemoryItem } from '../types/MemoryItem';
 import type { SavedInsight } from '../types/Insight';
+import type { PatternThread } from '../types/PatternThread';
+import type { DraftCall } from '../types/DraftCall';
+import { finalizeDatabaseState } from './issuePatternService';
 import { nowIso } from '../utils/dates';
+import { callerRequestLabels } from '../utils/anliegen';
+import { computeRatings, resolveCallerRequest, resolveSolvedStatus, syncCallFlagsFromEvidence } from '../utils/callAnalysis';
+import { deriveMainIssue } from '../utils/issueLabels';
+import { normalizeMomentType } from '../utils/transcriptHeuristics';
 
-export interface Settings { openaiApiKey: string; textModel: string; transcriptionModel: string; autoIngestFolder: string; }
-export interface Database { calls: CallReview[]; issues: Issue[]; evidence: EvidenceMoment[]; experiments: Experiment[]; memory: MemoryItem[]; insights: SavedInsight[]; settings: Settings; seeded: boolean; }
+export type AnalysisStrictness = 'standard' | 'strict' | 'lenient';
+export type EvidenceSensitivity = 'low' | 'medium' | 'high';
+
+export interface Settings {
+  openaiApiKey: string;
+  textModel: string;
+  transcriptionModel: string;
+  autoIngestFolder: string;
+  analysisStrictness: AnalysisStrictness;
+  evidenceSensitivity: EvidenceSensitivity;
+}
+export interface Database {
+  calls: CallReview[];
+  issues: Issue[];
+  evidence: EvidenceMoment[];
+  experiments: Experiment[];
+  memory: MemoryItem[];
+  insights: SavedInsight[];
+  patternThreads?: PatternThread[];
+  drafts?: DraftCall[];
+  settings: Settings;
+  seeded: boolean;
+}
 const KEY = 'ai-call-qa-cockpit-db-v1';
 const t = nowIso();
-export const defaultSettings: Settings = { openaiApiKey: '', textModel: 'gpt-4o-mini', transcriptionModel: 'whisper-1', autoIngestFolder: '' };
+export const defaultSettings: Settings = {
+  openaiApiKey: '',
+  textModel: 'gpt-4o-mini',
+  transcriptionModel: 'whisper-1',
+  autoIngestFolder: '',
+  analysisStrictness: 'strict',
+  evidenceSensitivity: 'low'
+};
 export function seedDatabase(): Database {
  const calls: CallReview[] = [
   { id:'call_1', call_id:'019e171f-74fa-768c-9a67-5a9439f692e4', date:'2026-05-17', duration_seconds:421, customer_type:'Older caller, slow speech', caller_context:'Caller wants to cancel because supplies are piling up.', anliegen:'cancel_or_pause', solved_status:'partially', overall_rating:5, naturalness_rating:4, caller_cut_off:true, awkward_pauses:true, robotic_pacing:false, latency_too_long:true, repeated_question:false, identification_problem:false, missing_integration:false, workflow_node:'Cancellation retention', root_cause_category:'Interruption behavior', breakpoint_notes:'Agent interrupted during cancellation reason; caller accepted pause only after confusion.', suggested_improvement:'Increase endpointing patience before retention offer.', reviewer_notes:'Good example for weekly review.', call_summary:'Caller originally wanted cancellation. Bot steered to pause and cut off caller twice.', transcript:'Caller: Ich moechte kuendigen, bitte. Agent: Ich kann Ihnen eine Pause anbieten. Caller: Hallo? Ich wollte eigentlich erklaeren warum. Agent: Einen Moment. Caller: Sind Sie noch da?', audio_file_name:'019e171f-74fa-768c-9a67-5a9439f692e4-call-recording.wav', audio_file_size:8432112, audio_file_type:'audio/wav', audio_file_last_modified:Date.now()-86400000, linked_issue_ids:['issue_1'], created_at:t, updated_at:t },
@@ -38,9 +73,57 @@ export function seedDatabase(): Database {
   { id:'mem_2', scope:'project', memory_text:'Order-status calls fail when shipment lookup is unavailable.', source:'auto_from_call', importance:'high', created_at:t, updated_at:t },
   { id:'mem_3', scope:'issue', memory_text:'Authentication friction appears when DOB or insurance number is requested repeatedly.', source:'auto_from_issue', importance:'medium', created_at:t, updated_at:t }
  ];
- return { calls, issues, evidence, experiments, memory, insights: [], settings: defaultSettings, seeded: true };
+ return { calls, issues, evidence, experiments, memory, insights: [], patternThreads: [], drafts: [], settings: defaultSettings, seeded: true };
 }
-export const loadDb = (): Database => { try { const raw = localStorage.getItem(KEY); if (raw) return { ...seedDatabase(), ...JSON.parse(raw) }; } catch {} const db = seedDatabase(); localStorage.setItem(KEY, JSON.stringify(db)); return db; };
+export function migrateDatabase(parsed: Partial<Database>): Database {
+  const seed = seedDatabase();
+  const db: Database = {
+    ...seed,
+    ...parsed,
+    settings: { ...defaultSettings, ...seed.settings, ...parsed.settings }
+  };
+  db.calls = (parsed.calls || seed.calls).map(raw => {
+    const call = {
+      pinned: false,
+      critical: false,
+      watch_later: false,
+      needs_review: false,
+      investigation_starred: false,
+      training_example: false,
+      engineering_escalated: false,
+      reviewer_tags: [],
+      ...raw
+    };
+    const ev = (parsed.evidence || seed.evidence).filter((e: { call_id: string }) => e.call_id === (call as CallReview).id);
+    const intent = call.original_intent_summary || call.caller_context || '';
+    const anliegen = resolveCallerRequest(call.anliegen, intent, call.transcript);
+    const solved_status = resolveSolvedStatus(call.solved_status, call.transcript || call.call_summary || '');
+    const synced = syncCallFlagsFromEvidence({ ...call, anliegen, solved_status }, ev);
+    const ratings = computeRatings(synced as CallReview, ev);
+    const primary_issue_label = deriveMainIssue(synced, ev);
+    return { ...synced, ...ratings, primary_issue_label } as CallReview;
+  });
+  db.evidence = (parsed.evidence || seed.evidence).map((e: EvidenceMoment) => ({
+    ...e,
+    moment_type: normalizeMomentType(String(e.moment_type || 'other'))
+  }));
+  db.drafts = (parsed.drafts || []).map((d: DraftCall) =>
+    d.status === 'processing'
+      ? { ...d, status: 'failed' as const, error: 'Import interrupted — open draft and reanalyze', processing_step: undefined }
+      : d
+  );
+  return finalizeDatabaseState({ ...db, patternThreads: parsed.patternThreads || [] });
+}
+
+export const loadDb = (): Database => {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (raw) return migrateDatabase(JSON.parse(raw));
+  } catch {}
+  const db = seedDatabase();
+  localStorage.setItem(KEY, JSON.stringify(db));
+  return db;
+};
 export const saveDb = (db: Database) => localStorage.setItem(KEY, JSON.stringify(db));
 export const clearDb = () => { const db: Database = { calls:[], issues:[], evidence:[], experiments:[], memory:[], insights:[], settings: defaultSettings, seeded:false }; saveDb(db); return db; };
 export const resetDemoDb = () => { const db = seedDatabase(); saveDb(db); return db; };

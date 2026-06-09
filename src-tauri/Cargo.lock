@@ -21,6 +21,7 @@ dependencies = [
 name = "ai-call-qa-cockpit"
 version = "1.0.0"
 dependencies = [
+ "base64 0.22.1",
  "serde",
  "serde_json",
  "tauri",

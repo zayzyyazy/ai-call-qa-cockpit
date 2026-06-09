@@ -7,7 +7,11 @@
     "dev": "vite --host 127.0.0.1",
     "build": "tsc && vite build",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build"
+    "tauri:build": "tauri build",
+    "build:desktop-11": "npm run build && env CARGO_TARGET_DIR=\"$PWD/src-tauri/target\" npm run tauri:build -- --bundles app && rm -rf \"$HOME/Desktop/AI Call QA Cockpit 11.app\" && cp -R \"$PWD/src-tauri/target/release/bundle/macos/AI Call QA Cockpit 11.app\" \"$HOME/Desktop/AI Call QA Cockpit 11.app\" && xattr -cr \"$HOME/Desktop/AI Call QA Cockpit 11.app\" && echo Done - quit old app and open Desktop AI Call QA Cockpit 11",
+    "build:desktop-15": "npm run build && env CARGO_TARGET_DIR=\"$PWD/src-tauri/target\" npm run tauri:build -- --bundles app && rm -rf \"$HOME/Desktop/AI Call QA Cockpit 15.app\" && cp -R \"$PWD/src-tauri/target/release/bundle/macos/AI Call QA Cockpit 15.app\" \"$HOME/Desktop/AI Call QA Cockpit 15.app\" && xattr -cr \"$HOME/Desktop/AI Call QA Cockpit 15.app\" && echo Done - quit old app and open Desktop AI Call QA Cockpit 15",
+    "build:desktop-16": "npm run build && env CARGO_TARGET_DIR=\"$PWD/src-tauri/target\" npm run tauri:build -- --bundles app && rm -rf \"$HOME/Desktop/AI Call QA Cockpit 16.app\" && cp -R \"$PWD/src-tauri/target/release/bundle/macos/AI Call QA Cockpit 16.app\" \"$HOME/Desktop/AI Call QA Cockpit 16.app\" && xattr -cr \"$HOME/Desktop/AI Call QA Cockpit 16.app\" && echo Done - quit old app and open Desktop AI Call QA Cockpit 16",
+    "test:analysis": "npx vite-node src/analysis/runScenarios.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "latest",
